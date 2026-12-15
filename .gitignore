@@ -13,3 +13,5 @@ __pycache__/
 .env.*
 .vscode/
 .idea/
+*.AI复核*.json
+.ruff_cache/

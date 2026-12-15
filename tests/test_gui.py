@@ -1,6 +1,3 @@
-from pathlib import Path
-import threading
-
 import gui
 import pytest
 
@@ -96,3 +93,59 @@ def test_resume_button_continues_with_the_saved_settings(app, monkeypatch, tmp_p
     app.resume()
     assert started == [(source, saved)]
     assert app.resume_btn.cget('state') == 'disabled'
+
+
+def test_review_opt_in_resets_on_pick(app, monkeypatch, tmp_path):
+    monkeypatch.setattr(gui.filedialog, 'askopenfilename', lambda **kwargs: str(tmp_path / 'paper.pdf'))
+    app.pick()
+    assert app.review is None and app.review_btn['state'] == 'normal'
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'fake-test-key')
+    def fake_models(key):
+        assert key == 'fake-test-key'
+        return {'a/demo:free': 'A', 'b/demo:free': 'B'}
+    monkeypatch.setattr(gui.ai_review, 'list_models', fake_models)
+    app.review_btn.invoke()
+    dialog, = [w for w in app.winfo_children() if isinstance(w, gui.tk.Toplevel)]
+    panel, = [w for w in dialog.winfo_children() if isinstance(w, gui.ReviewModels)]
+    wait_for_models(app, panel)
+    assert panel.picker.current() == -1 and panel.enable['state'] == 'disabled'
+    panel.picker.current(1)
+    panel.picker.event_generate('<<ComboboxSelected>>')
+    app.update()
+    assert panel.model == 'b/demo:free'
+    panel.refresh.invoke()
+    assert panel.enable['state'] == 'disabled'
+    wait_for_models(app, panel)
+    assert panel.picker.current() == 1
+    panel.enable.invoke()
+    assert app.review.model == 'b/demo:free' and app.review.limit == 10
+    app.pick()
+    assert app.review is None
+
+
+def wait_for_models(app, panel):
+    import time
+    deadline = time.monotonic() + 3
+    while panel.pending and time.monotonic() < deadline:
+        app.update()
+        app.after(10)
+    assert not panel.pending
+
+
+def test_review_key_change_invalidates_old_choices(app, monkeypatch):
+    monkeypatch.delenv('OPENROUTER_API_KEY', raising=False)
+    monkeypatch.setattr(gui.ai_review, 'list_models', lambda k: {'a/first:free': 'First'} if k == 'key-a' else {})
+    app.configure_review()
+    dialog, = [w for w in app.winfo_children() if isinstance(w, gui.tk.Toplevel)]
+    panel, = [w for w in dialog.winfo_children() if isinstance(w, gui.ReviewModels)]
+    panel.key.set('key-a')
+    wait_for_models(app, panel)
+    panel.picker.current(0)
+    panel.select()
+    panel.key.set('key-b')
+    assert not panel.model and panel.enable['state'] == 'disabled'
+    wait_for_models(app, panel)
+    assert not panel.models and '没有可用' in panel.status['text']
+    panel.key.set('another')
+    dialog.destroy()
+    assert not panel.pending
