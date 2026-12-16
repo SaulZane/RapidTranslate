@@ -167,15 +167,16 @@ class TranslationClient:
         self.parallelism = self.workers
         self._successes = 0
         self.timeouts = 0
+        self._wave = 0
 
-    def _gateway_timeout(self):
+    def _gateway_timeout(self, wave):
         # One wave of concurrent 504s counts as one congestion event.
         with self._gate:
-            self._successes = 0
-            now = time.monotonic()
-            if now < self._paused_until:
+            if wave != self._wave:
                 return
-            self._paused_until = now + 1
+            self._wave += 1
+            self._successes = 0
+            self._paused_until = max(self._paused_until, time.monotonic() + 1)
             self.parallelism = max(1, self.parallelism // 2)
             limit = self.parallelism
         self.on_log(f'   HTTP 504：暂停 1 秒，后续并发上限 {limit} 路')
@@ -215,7 +216,7 @@ class TranslationClient:
             finally:
                 self._open.set()
 
-    def translate(self, groups):
+    def translate(self, groups, *, optional=False):
         """Translate paragraphs; finished ones come from the saved progress, failing ones keep the source text.
 
         Safe to call from several threads: a paragraph is only ever translated by one of them."""
@@ -245,6 +246,8 @@ class TranslationClient:
                     middle = len(indices) // 2
                     attempt(indices[:middle])
                     attempt(indices[middle:])
+                elif optional:
+                    return  # The caller will translate the original fragments separately.
                 elif retry and not isinstance(exc, GatewayFailure):
                     attempt(indices, retry=False)
                 else:
@@ -263,7 +266,8 @@ class TranslationClient:
                 check_cancelled(self.cancel_event)
         with progress.lock:
             result = [progress.done.get(key) for key in keys]
-            progress.skipped += sum(spans is None for spans in result)
+            if not optional:
+                progress.skipped += sum(spans is None for spans in result)
         return [list(group) if spans is None else spans for spans, group in zip(result, groups)]
 
     def _pace(self, probe=False):
@@ -287,14 +291,14 @@ class TranslationClient:
                     self._next_start = now + self._spacing
                     self._active += 1
                     self.calls += 1
-                    return
+                    return self._wave
             # No advance reservations: after a pause every worker rechecks the
             # actual last start instead of all using expired time slots at once.
             self.cancel_event.wait(min(.5, max(.001, delay)))
 
     def _post(self, request, probe):
         # Release before a recursive split or recovery probe takes another slot.
-        self._pace(probe)
+        wave = self._pace(probe)
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 return json.load(response)
@@ -303,7 +307,7 @@ class TranslationClient:
                 with self._gate:
                     self.timeouts += 1
                 if not probe:
-                    self._gateway_timeout()
+                    self._gateway_timeout(wave)
             raise
         finally:
             with self._gate:

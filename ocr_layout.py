@@ -573,7 +573,7 @@ def join_turn_words(pages, plans, client, font, on_line, cancel_event, deferred=
             text = join_lines([left[1][a], plan[1][b]])
             if len(text) > MAX_BATCH_CHARS:
                 continue
-            translated = client.translate([[text]])[0][0]
+            translated = client.translate([[text]], optional=True)[0][0]
             if translated and translated != text:
                 blocks = [dict(lines=[line for k in chain for line in p['blocks'][k]['lines']])
                           for p, chain in ((pages[source], left[0][a]), (page, plan[0][b]))]

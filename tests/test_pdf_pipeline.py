@@ -146,7 +146,7 @@ def test_cross_page_broken_word_sent_only_once():
              dict(index=9, blocks=[box('A10', 10, 10, 73, 5), box('From Page A1', 25, 140, 40, 5),
                                    box('nal print.', 10, 148, 73, 5)])]
     calls, held = [], set()
-    client = SimpleNamespace(template='magazine', translate=lambda g: calls.extend(g) or [['原版印刷品。'] for _ in g])
+    client = SimpleNamespace(template='magazine', translate=lambda g, **kw: calls.extend(g) or [['原版印刷品。'] for _ in g])
     plans = layout.translate_pages(pages, client, print, None, deferred=held)
     joined = layout.join_turn_words(pages, plans, client, fitz.Font('china-s'), print, None, held)
     assert calls == [['The original print.']] and len(joined) == 2
@@ -271,3 +271,40 @@ def test_worker_error_is_not_mistaken_for_user_stop(tmp_path, monkeypatch):
     monkeypatch.setattr(TranslationClient, 'translate', fail)
     with pytest.raises(OSError, match='disk full'):
         engine.translate(path, 'model', '', tmp_path, layout=True, ocr=True)
+
+
+@pytest.mark.parametrize('bad_fragment', [False, True])
+def test_join_failure_counts_only_untranslated_fragments(monkeypatch, tmp_path, bad_fragment):
+    path = pdf(tmp_path, 2)
+    pages = [dict(index=0, blocks=[box('The origi-', 10, 100, 73, 5), box('Continued on Page A2', 25, 106, 40, 5)]),
+             dict(index=1, blocks=[box('A2', 10, 10, 73, 5), box('From Page A1', 25, 140, 40, 5),
+                                   box('nal print.', 10, 148, 73, 5)])]
+    calls = []
+
+    def translate(client, groups):
+        calls.extend(groups)
+        if ['The original print.'] in groups or (bad_fragment and ['nal print.'] in groups):
+            raise ValueError('bad XML')
+        return [['原版'] for _ in groups]
+
+    monkeypatch.setattr(TranslationClient, '_request', translate)
+    monkeypatch.setattr(engine, 'ocr_pdf', lambda *args: dict(pages=pages))
+    result = engine.translate(path, 'model', '', tmp_path, layout=True, ocr=True, template='magazine')
+    assert calls.count(['The original print.']) == 1
+    assert ['The origi-'] in calls and ['nal print.'] in calls
+    assert ('未完成' in result.name) == bad_fragment
+    assert engine.progress_path(path).exists() == bad_fragment
+
+
+def test_staggered_timeouts_only_cut_once_per_wave(monkeypatch):
+    client = TranslationClient('test', workers=6)
+    first = client._pace()
+    second = client._pace()
+    client._gateway_timeout(first)
+    assert client.parallelism == 3
+    # The second old request times out after the pause has already expired.
+    monkeypatch.setattr('translation_client.time.monotonic', lambda: client._paused_until + 5)
+    client._gateway_timeout(second)
+    assert client.parallelism == 3
+    client._gateway_timeout(client._pace())
+    assert client.parallelism == 1

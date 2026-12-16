@@ -134,7 +134,7 @@ def test_turn_word_requires_both_references_and_rejects_ambiguous_stories():
     pages = [dict(index=0, blocks=first), dict(index=9, blocks=last)]
     calls = []
 
-    def translate(groups):
+    def translate(groups, *, optional=False):
         calls.extend(groups)
         return [['原版印刷品。'] for _ in groups]
 
