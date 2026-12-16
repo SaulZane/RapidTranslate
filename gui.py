@@ -209,7 +209,7 @@ class ChapterDialog(tk.Toplevel):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Index-Translate · 书籍翻译")
+        self.title("RapidTranslate v1.3 · 书籍翻译")
         self.geometry("960x880")
         self.minsize(860, 760)
         self.configure(bg=BG, padx=24, pady=18)
@@ -325,7 +325,7 @@ class App(tk.Tk):
         self._label(fonts, '代码：等宽字体（Consolas）', 10).pack(side='left', padx=18)
         self.workers_box = ttk.Spinbox(fonts, from_=1, to=engine.MAX_WORKERS, textvariable=self.workers, width=4)
         self.workers_box.pack(side='right')
-        self._label(fonts, f'接口并发路数（1-{engine.MAX_WORKERS}）', 10, FG).pack(side='right', padx=(0, 8))
+        self._label(fonts, f'接口并发上限（1-{engine.MAX_WORKERS}）', 10, FG).pack(side='right', padx=(0, 8))
         row = tk.Frame(self, bg=BG)
         row.pack(fill="x")
         self.start_btn = self._button(row, "开始翻译", self.start, primary=True)

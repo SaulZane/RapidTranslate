@@ -2,21 +2,22 @@
 
 将英文报刊、书籍和文档翻译为简体中文，尽量保留原来的版面和文件格式。支持 **PDF、DOCX、EPUB、AZW3、MOBI**，提供 Windows 图形界面和 Python 命令行。
 
-**[下载 Windows x64 版 v1.1](https://github.com/SaulZane/RapidTranslate/releases/download/v1.1/RapidTranslate-v1.1-windows.exe)** · [版本说明](https://github.com/SaulZane/RapidTranslate/releases/tag/v1.1) · [SHA-256 校验文件](https://github.com/SaulZane/RapidTranslate/releases/download/v1.1/SHA256SUMS.txt)
+**[下载 Windows x64 版 v1.3](https://github.com/SaulZane/RapidTranslate/releases/download/v1.3/RapidTranslate-v1.3-windows.exe)** · [版本说明](https://github.com/SaulZane/RapidTranslate/releases/tag/v1.3) · [SHA-256 校验文件](https://github.com/SaulZane/RapidTranslate/releases/download/v1.3/SHA256SUMS.txt)
 
 [快速上手](#快速上手) · [报纸翻译](#报纸翻译) · [AI 复核](#ai-复核) · [断点续译](#异常处理与断点续译) · [从源码启动](#从源码启动) · [命令行](#命令行) · [测试与构建](#测试与构建)
 
 > **联网与隐私**：主翻译使用 Index-Translate 在线接口，无需填写密钥。AI 复核默认关闭，启用后会额外把疑点段落的原文、译文和疑点类型发送给 OpenRouter 及模型提供商。不要提交敏感或无权处理的材料。本项目不是接口提供方的官方客户端。
 
-## v1.1 更新
+## v1.3 更新
 
-- **多栏报刊**：改进标题、署名、图注和跨栏续句的识别。对有明确转版线索的断词，尝试跨页接回后翻译。
-- **扫描件**：对低置信度短行局部重读，逐页保存 OCR 结果。中断后可复用已识别页面。
-- **可选 AI 复核**：从 OpenRouter 实时获取免费文本模型，手动选定一个模型。程序只自动应用通过本地检查的修改，并保存对照记录。
+- **按页流水线**：开启 OCR 和 AI 复核后，第 1 页复核时，第 2 页可以翻译，第 3 页可以识别。扫描页、文字页和缓存页按文件顺序进入同一队列。最多 4 页在翻译和复核队列中等待或处理，最后按原页序统一排版。
+- **长段先切再发**：PDF 段落模式每批最多 480 个正文字符、6 个片段。长段优先在句末切开，其次在空白处切开，连续长串才按长度切。译文按原顺序拼回同一段。收到 504 后短暂停发、降低并发，成功后逐步恢复。
+- **避免重复提交**：排版复用每页初译和已采纳的复核结果。杂志转版断词先留到配对时再译。混合 PDF 只开 OCR 时，仅把剩余文字页单独交给 BabelDOC。
+- **进度可核对**：日志区分页码、初译、复核和排版，显示流水线每页主翻译请求数以及段落模式的 504 总数。开启段落优化时，个别片段失败也会保留进度，可继续补译。
 
 ## 快速上手
 
-下载 `RapidTranslate-v1.1-windows.exe`，放在有写入权限的文件夹中。图形界面无需单独安装 Python。GitHub 的 **Source code** 是源码，不是可执行程序。窗口和构建产物中仍可看到原名 `Index-Translate` / `IndexTranslate-Books`。
+下载 `RapidTranslate-v1.3-windows.exe`，放在有写入权限的文件夹中。图形界面无需单独安装 Python。GitHub 的 **Source code** 是源码，不是可执行程序。窗口标题应显示 `RapidTranslate v1.3`。
 
 | 要翻译的文件 | 首次使用前准备 |
 | --- | --- |
@@ -29,11 +30,11 @@
 EXE 未签名。可在下载目录打开 PowerShell，运行下列命令，将结果与同一版本的 `SHA256SUMS.txt` 比对：
 
 ```powershell
-Get-FileHash .\RapidTranslate-v1.1-windows.exe -Algorithm SHA256
+Get-FileHash .\RapidTranslate-v1.3-windows.exe -Algorithm SHA256
 ```
 
 1. 打开文件，选择页码或章节。留空表示整本；第一次建议只试译 1–2 页。
-2. 选择字体和[提示词模板](#提示词模板)，按需填写术语表。报纸建议先用 4–8 路并发；普通任务默认 32 路，可调范围 1–64。
+2. 选择字体和[提示词模板](#提示词模板)，按需填写术语表。密排报纸建议先将并发上限设为 4–6 路。
 3. 点击「开始翻译」。图形界面在原文旁生成 `书名_zh.扩展名`，不会覆盖原书。命令行默认写到当前目录，可用 `-o` 指定输出目录。
 4. 查看日志并校对数字、专名和分栏顺序。个别失败段落可能保留英文。中断后若有进度文件，可点击「继续翻译」。
 
@@ -56,7 +57,7 @@ Get-FileHash .\RapidTranslate-v1.1-windows.exe -Algorithm SHA256
 
 ## AI 复核
 
-**仅限 PDF，默认关闭。** 用「段落优化」或 OCR 翻译 PDF 时，可在初译完成、排版前请第二个模型复核。混合 PDF 建议两项都开；只开 OCR 时，交由 BabelDOC 处理的文字页不复核。不支持直接对已经生成的中文 PDF 做双语核查。
+**仅限 PDF，默认关闭。** 用「段落优化」或 OCR 翻译 PDF 时，可在每页初译完成、排版前请第二个模型复核。混合 PDF 建议两项都开；只开 OCR 时，交由 BabelDOC 处理的文字页不复核。不支持直接对已经生成的中文 PDF 做双语核查。
 
 1. 在 [OpenRouter](https://openrouter.ai/settings/keys) 注册并创建 API Key。打开 PDF，勾选「段落优化」及需要的 OCR，点「AI 复核：关」。
 2. 输入密钥，或留空读取环境变量 `OPENROUTER_API_KEY`。程序自动通过 [OpenRouter 账户模型接口](https://openrouter.ai/docs/api/api-reference/models/list-models-filtered-by-user-provider-preferences-privacy-settings-and-guardrails) 获取模型，不提交文档。仅列出当前账号目录中标记 `:free`、输入输出及请求价格为零、支持文本输入输出的具体模型，排除随机路由及 `~` 动态别名。点击「刷新」可重新获取。401/403 请检查密钥状态和权限。
@@ -71,7 +72,7 @@ python book_translate.py paper.pdf --template magazine --layout --ocr --ai-revie
 
 ### 哪些修改会被采纳？
 
-本地先筛选疑似漏译、否定遗漏、译文重复、长短异常、数字不符和需要大幅缩小字号的段落。跳过部分网址、照片标记、转版提示、已经跨页合译的片段等。按优先级逐段提交，每段一次。只允许高置信的修正，且要通过数字、部分缩写标识、改动幅度、排版容纳度和疑点减少等检查。遇到超时、限流、回应无效或无法安全修改时保留原译。它不能核实报道事实，不能保证译名正确，也不会重排栏位或看原图辨认 OCR 错字。
+本地先筛选疑似漏译、否定遗漏、译文重复、长短异常、数字不符和需要大幅缩小字号的段落。跳过部分网址、照片标记、转版提示、待匹配的转版断词等。按页序处理，页内优先提交疑点多的段落，每段一次。**上限是本次任务全书合计，不是每页额度**；前几页可能用完额度，后续疑点仍记录到 JSON。只允许高置信的修正，且要通过数字、部分缩写标识、改动幅度、排版容纳度和疑点减少等检查。遇到超时、限流、回应无效或无法安全修改时保留原译。它不能核实报道事实，不能保证译名正确，也不会重排栏位或看原图辨认 OCR 错字。
 
 ### 如何查看修改？
 
@@ -135,21 +136,22 @@ python book_translate.py paper.pdf --template magazine --layout --ocr --ai-revie
 
 ## 异常处理与断点续译
 
-- 扫描页识别完成后立即保存该页识别文本和坐标。多页任务（小说模板除外）可在下一页识别期间并行翻译已识别的页面。继续翻译会核对原文件内容、选页范围和 OCR 版本，匹配时跳过已完成的识别。进度文件含原文和译文，请妥善保管；从头开始会一并丢弃 OCR 进度。
-- 每译完一段立即写入进度文件 `<原文件名含扩展名>.翻译进度.jsonl`（与输出同目录），可恢复已经成功写入的译文。
+- 扫描页识别完成后立即保存该页识别文本和坐标。多页任务可在下一页识别期间并行翻译已识别的页面。继续翻译会核对原文件内容、选页范围和 OCR 版本，匹配时跳过已完成的识别。进度文件含原文和译文，请妥善保管；从头开始会一并丢弃 OCR 进度。
+- 每译完一段或一个长段片段立即写入进度文件 `<原文件名含扩展名>.翻译进度.jsonl`（与输出同目录），可恢复已经成功写入的译文。
 - 批次结构异常或超时时自动二分重试并保存成功的子批次；接口正常但个别段落始终失败时，跳过该段并保留原文，继续往下翻译。
 - 接口整体不可用时，依次等待 30、60、120 秒重试；仍不可用则停止请求。若已有成功译文，把已译内容排版输出为 `<书名>_zh_未完成.<后缀>`（未译部分保留原文）。
 - 排除故障后，在界面点击「继续翻译」，或在命令行再次运行同一命令，会沿用上次的设置，只补译缺少的段落。命令行加 `--restart` 可丢弃进度从头翻译。
-- 任务正常结束后自动删除进度文件，即使个别段落已被跳过。断点续译适用于「段落优化」/ OCR 的 PDF 以及 EPUB、DOCX、AZW3、MOBI；未勾选这两项的 PDF 由 BabelDOC 翻译，不支持续译。
+- 开启「段落优化」的 PDF 即使仅个别片段失败，也会输出 `_未完成.pdf` 并保留进度，命令行返回 2。成功补译后自动清除进度。从 v1.1 升级后，OCR 脚本和分段规则已变，旧进度中的扫描页需重新识别，切分方式变化的段落需重新翻译。其他模式在没有整体中断时会清除进度，即使个别段落被跳过。断点续译适用于「段落优化」/ OCR 的 PDF 以及 EPUB、DOCX、AZW3、MOBI；未勾选这两项的 PDF 由 BabelDOC 翻译，不支持续译。
 
 ## 接口并发
 
-- 翻译请求默认 32 路并发，可在界面「接口并发路数」或命令行 `--workers` 调整，范围 1-64；填 1 即逐批串行。
+- 翻译并发上限默认 32 路，可在界面「接口并发上限」或命令行 `--workers` 调整，范围 1-64；填 1 即逐批串行。
 - 同一段文字只会由一路翻译：各路先登记自己要译的段落，重复出现的段落等先登记的一路译完后直接取用。
-- 段落翻译按并发上限动态补位，结果按原顺序回填。收到 429 / 502 / 503 时一起暂缓，参考 Retry-After（最多 300 秒），恢复后逐步提速。小说模板依赖前文译名，按批串行。
+- PDF 段落翻译从最多 6 路开始，按响应动态调整，不超过设置值。HTTP 504 时暂停 1 秒，同一波超时只减半一次；整批超时先缩小批次，单片段连续 504 最多尝试两次。480 字符是客户端正文预算，不含提示词和 XML，不是接口官方限制。服务繁忙也会超时，频繁发生时先降到 2–4 路。
+- 收到 429 / 502 / 503 时一起暂缓，参考 Retry-After（最多 300 秒），恢复后逐步提速。小说模板依赖前文译名，按批串行。
 - 异常处理与串行时相同：失败的批次二分重试，个别段落跳过并保留原文；接口整体不可用时只由一路探测和等待，其余各路停下，随后保存进度并输出已译内容。
-- 多页扫描 PDF 可以在识别下一页时并发翻译上一页的段落（小说模板除外）。文字层和复用的扫描页共用批次队列，译完后按原页序排版；未勾选这两项的 PDF 由 BabelDOC 按同一路数并发。
-- 日志约每 2 秒输出一行「翻译进度 已完成/总批数 · 已用时间 · 预计剩余」。
+- 勾选 OCR 时，原文字层去掉首尾空白后不足 50 个字符的页面按扫描页处理。只开段落优化不会对图片做 OCR。两项都不开时使用 BabelDOC，不使用上述 PDF 段落分批策略。
+- 逐页流水线日志里的批次和预计剩余时间是**当前页**的，不是整本。只开段落优化、不启用 OCR 或复核时，非小说模板可跨页并发，按整个任务统计。`OCR 识别完成` 只指识别阶段；`正在排版` 不会重译整页。接口请求数含重试和健康探测，不含 AI 复核、代码注释和 BabelDOC。缓存命中时某页可为 0 次请求。
 
 ## 从源码启动
 
@@ -165,7 +167,7 @@ python gui.py
 ```
 
 ```powershell
-python book_translate.py book.pdf -o output --layout --workers 32
+python book_translate.py book.pdf -o output --layout --workers 6
 python book_translate.py scan.pdf -o output --ocr --pages '1-5'
 python book_translate.py book.epub -o output --workers 16
 ```
@@ -218,13 +220,15 @@ python book_translate.py magazine.epub -o output --template magazine --font kai
 
 ```powershell
 python -m pip install -r requirements-dev.txt
+python scripts/create_samples.py
 python -m pytest -q
 python -m PyInstaller --noconfirm IndexTranslate-Books.spec
 ```
 
-`tests/` 使用模拟接口和合成文档，部分集成测试需要 Calibre / Word。
+`tests/` 使用模拟接口和合成文档，部分集成测试需要 Calibre / Word / BabelDOC / RapidOCR。
+`tests/test_pdf_pipeline.py` 覆盖 48 页并行流水线、全书复核额度、长段预拆、混合 PDF 分流、缓存续译和 504 降并发。
 `tests/test_newspaper.py` 和 `tests/test_times.py` 覆盖报刊断词、分栏、转版、局部复识、倒排答案、排版、OCR 续跑和并发回归。
 `scripts/create_samples.py` 生成自编样例；smoke 脚本的 `--live` 会调用真实接口。
 本地书籍、译文、样例与运行日志不随仓库公开。
 
-构建结果为 `dist\IndexTranslate-Books.exe`，发布时改名为 `RapidTranslate-v1.1-windows.exe`。外部工具、OCR 模型和 Windows 字体不随 EXE 分发。组件及许可说明见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+构建结果为 `dist\IndexTranslate-Books.exe`，发布时改名为 `RapidTranslate-v1.3-windows.exe`。外部工具、OCR 模型和 Windows 字体不随 EXE 分发。组件及许可说明见 [THIRD_PARTY.md](THIRD_PARTY.md)。

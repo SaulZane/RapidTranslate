@@ -170,11 +170,10 @@ def test_layout_option_uses_native_paragraphs(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, 'babeldoc_ready', lambda *args: 'python')
     monkeypatch.setattr(engine, '_translate_pdf', lambda *args: calls.append('babeldoc'))
 
-    def fake_stream(cmd, *args):
+    def fake_stream(cmd, receive, *args):
         calls.append(cmd[-3:])
-        Path(cmd[3]).write_text('{"pages": [{"index": 0, "native": true, "blocks": []}]}', encoding='utf-8')
+        receive('@@OCR_PAGE {"index": 0, "native": true, "blocks": []}')
         return 0
-    from pathlib import Path
     monkeypatch.setattr(engine, 'stream', fake_stream)
     lines = []
     output = engine.translate(source, 'model', '', tmp_path, on_line=lines.append, layout=True)

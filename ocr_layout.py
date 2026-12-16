@@ -8,8 +8,10 @@ from statistics import median
 
 from translation_client import check_cancelled, translate_all
 
-MAX_BATCH_CHARS = 900
-MAX_BATCH_BLOCKS = 20
+# Conservative source budget for dense PDF pages, not an advertised API limit.
+MAX_BATCH_CHARS = 480
+MAX_BATCH_BLOCKS = 6
+BREAKS = (re.compile(r"[.!?;][’”\"']?\s+|[。！？；]"), re.compile(r'\s+'))
 LINE_HEIGHT = 1.3
 MIN_SCALE = 0.6  # shared body style
 LABEL_FLOOR = 0.35  # exceptional blocks only
@@ -308,7 +310,58 @@ def newspaper_blocks(blocks):
         yield i
 
 
-def translate_pages(pages, client, on_line, cancel_event, progress=(10, 90)):
+def split_paragraph(text):
+    """Keep every character; prefer a complete sentence, then a word, then a hard cut."""
+    start = 0
+    while len(text) - start > MAX_BATCH_CHARS:
+        end = start + MAX_BATCH_CHARS
+        for boundary in BREAKS:
+            cuts = [m.end() for m in boundary.finditer(text, start, end)
+                    if m.end() >= start + MAX_BATCH_CHARS // 2]
+            if cuts:
+                end = cuts[-1]
+                break
+        yield text[start:end]
+        start = end
+    yield text[start:]
+
+
+def translate_tasks(plans, todo, client, on_line, cancel_event, progress):
+    # One slot per piece, even if workers finish in reverse order. Layout still
+    # sees one paragraph per chain, never a separate box for each piece.
+    batches, current, size = [], [], 0
+    pieces = {}
+    split_count = 0
+    for page, i in todo:
+        parts = list(split_paragraph(plans[page][1][i]))
+        pieces[page, i] = parts
+        split_count += len(parts) > 1
+        for j, part in enumerate(parts):
+            if not part.strip():
+                continue
+            if current and (current[-1][0] != page or size + len(part) > MAX_BATCH_CHARS
+                            or len(current) >= MAX_BATCH_BLOCKS):
+                batches.append(current)
+                current, size = [], 0
+            current.append((page, i, j))
+            size += len(part)
+    if current:
+        batches.append(current)
+    if split_count:
+        on_line(f'   预拆分 {split_count} 个长段（每批正文 ≤ {MAX_BATCH_CHARS} 字符）')
+    on_line(f'▶ 按段落翻译文字（{len(todo)} 段，{len(batches)} 批）')
+    results = translate_all(client, [[[pieces[p, i][j]] for p, i, j in batch] for batch in batches],
+                            cancel_event, on_line, progress)
+    for batch, translated in zip(batches, results, strict=True):
+        for (page, i, j), (text,) in zip(batch, translated, strict=True):
+            parts = pieces[page, i]
+            if text.strip() and text != parts[j]:
+                parts[j] = text.strip()
+    for (page, i), parts in pieces.items():
+        plans[page][2][i] = ''.join(parts).strip()
+
+
+def translate_pages(pages, client, on_line, cancel_event, progress=(10, 90), deferred=None):
     """Per page [chains, source texts, translated texts], one text per chain of link_columns.
 
     Pages supplied together share a batch queue. OCR can also supply one page at a time."""
@@ -324,28 +377,25 @@ def translate_pages(pages, client, on_line, cancel_event, progress=(10, 90)):
         texts = [join_lines(line for i in chain for _, line in page['blocks'][i]['lines']) for chain in chains]
         translated = [page_note(text) or text for text in texts]
         plans.append([chains, texts, translated])
+        # Wait for the matching printed page before sending broken word pairs.
+        held = set()
+        if deferred is not None:
+            for note in texts:
+                if not re.fullmatch(r'(?:Continued on|From) Page [A-Z]\d+', note):
+                    continue
+                left = note.startswith('Continued')
+                k = turn_fragments(page, plans[-1], note, left)
+                if k is not None and (HYPHEN.search(texts[k]) if left else texts[k][:1].islower()):
+                    if translatable(texts[k]) and not page_note(texts[k]):
+                        held.add(k)
+                        deferred.add((page['index'], k))
         # Keep neighbouring paragraphs of a column together in the model's context.
         todo += [(number, i) for i in reading_order(page['blocks'], chains)
-                 if translated[i] == texts[i] and translatable(texts[i])]
+                 if i not in held and translated[i] == texts[i] and translatable(texts[i])]
     linked = sum(len(chain) > 1 for chains, _, _ in plans for chain in chains)
     if linked:
-        on_line(f'   已接续 {linked} 处跨栏断开的段落，整段翻译')
-    batches, current, size = [], [], 0
-    for page, i in todo:
-        length = len(plans[page][1][i])
-        if current and (current[-1][0] != page or size + length > MAX_BATCH_CHARS or len(current) >= MAX_BATCH_BLOCKS):
-            batches.append(current)
-            current, size = [], 0
-        current.append((page, i))
-        size += length
-    if current:
-        batches.append(current)
-    on_line(f'▶ 按段落翻译文字（{len(pages)} 页，{len(todo)} 段，{len(batches)} 批）')
-    results = translate_all(client, [[[plans[page][1][i]] for page, i in batch] for batch in batches],
-                            cancel_event, on_line, progress)
-    for batch, translated in zip(batches, results):
-        for (page, i), spans in zip(batch, translated):
-            plans[page][2][i] = spans[0].strip() or plans[page][1][i]
+        on_line(f'   已接续 {linked} 处跨栏断开的段落，按段处理')
+    translate_tasks(plans, todo, client, on_line, cancel_event, progress)
     return plans
 
 
@@ -490,7 +540,7 @@ def turn_fragments(page, plan, marker, before):
     return None
 
 
-def join_turn_words(pages, plans, client, font, on_line, cancel_event):
+def join_turn_words(pages, plans, client, font, on_line, cancel_event, deferred=None):
     """A broken word and reciprocal printed references are required; never infer a story by proximity alone."""
     joined = set()
     by_index = {p['index']: i for i, p in enumerate(pages)}
@@ -513,7 +563,11 @@ def join_turn_words(pages, plans, client, font, on_line, cancel_event):
             b = turn_fragments(page, plan, note, False)
             if a is None or b is None or not HYPHEN.search(left[1][a]) or not plan[1][b][:1].islower():
                 continue
-            if left[1][a] == left[2][a] or plan[1][b] == plan[2][b]:
+            pair = {(pages[source]['index'], a), (page['index'], b)}
+            if deferred is not None:
+                if not pair <= deferred or joined & pair:
+                    continue
+            elif left[1][a] == left[2][a] or plan[1][b] == plan[2][b]:
                 continue
             check_cancelled(cancel_event)
             text = join_lines([left[1][a], plan[1][b]])
@@ -526,26 +580,32 @@ def join_turn_words(pages, plans, client, font, on_line, cancel_event):
                 parts = flow(translated, blocks, font)
                 if all(parts):
                     left[2][a], plan[2][b] = parts
-                    joined.update(((pages[source]['index'], a), (page['index'], b)))
+                    joined.update(pair)
                     on_line(f'   已接续转版断词：{section}{number} → {ids[0]}')
+    if deferred and deferred - joined:
+        todo = [(by_index[p], i) for p, i in sorted(deferred - joined)]
+        on_line('▶ 未匹配的转版片段，按原段翻译')
+        translate_tasks(plans, todo, client, on_line, cancel_event, None)
     return joined
 
 
 def typeset(pdf_path, ocr_pages, client, font_path, destination, on_line, cancel_event=None,
-            progress=(10, 95), prepared=None, review=None):
+            progress=(10, 95), prepared=None, review=None, deferred=None):
     import pymupdf as fitz
     font = fitz.Font(fontfile=str(font_path)) if font_path else fitz.Font('china-s')
     low, high = progress
-    translated_at = low + (high - low) * 0.9  # progress: translation first, then typesetting
+    translated_at = low
     prepared = dict(prepared or {})
     remaining = [page for page in ocr_pages if page['index'] not in prepared]
     if remaining:
-        pending = translate_pages(remaining, client, on_line, cancel_event, (low, translated_at))
+        translated_at = low + (high - low) * .9
+        pending = translate_pages(remaining, client, on_line, cancel_event, (low, translated_at),
+                                  deferred if getattr(client, 'template', None) == 'magazine' else None)
         prepared.update((page['index'], plan) for page, plan in zip(remaining, pending))
     plans = [prepared[page['index']] for page in ocr_pages]
     joined = set()
     if getattr(client, 'template', None) == 'magazine':
-        joined = join_turn_words(ocr_pages, plans, client, font, on_line, cancel_event)
+        joined = join_turn_words(ocr_pages, plans, client, font, on_line, cancel_event, deferred)
     if review is not None:
         if getattr(getattr(client, 'progress', None), 'failed', False):
             on_line('⚠ 主翻译未完成，暂不提交 AI 复核')
@@ -561,7 +621,7 @@ def typeset(pdf_path, ocr_pages, client, font_path, destination, on_line, cancel
             if source == translated:
                 continue  # nothing was translated here: the page stays as it is
             blocks = page_data['blocks']
-            label = f'第 {page_number}/{len(ocr_pages)} 页 · '
+            label = f"第 {page_data['index'] + 1}/{len(doc)} 页 · "
             replacements = {}
             for chain, original, text in zip(chains, source, translated):
                 if text == original:

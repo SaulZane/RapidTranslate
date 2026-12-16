@@ -37,6 +37,10 @@ class TranslationStructureError(ValueError):
     pass
 
 
+class GatewayFailure(RuntimeError):
+    """The single input has already exhausted its gateway retry budget."""
+
+
 class BatchTimeout(TranslationStructureError):
     """The gateway may have timed out because the batch was too large."""
 
@@ -84,6 +88,12 @@ class Progress:
         text = json.dumps([model, requirement, group], ensure_ascii=False)
         return hashlib.sha1(text.encode('utf-8')).hexdigest()
 
+    def ensure_saved(self):
+        """Keep the settings even when no scan or translation succeeded."""
+        with self.lock:
+            if self.path and not self.path.exists():
+                self._append(None)
+
     def _append(self, record):
         if not self.path:
             return
@@ -94,7 +104,8 @@ class Progress:
                 file.seek(-1, 2)
                 if file.read(1) != b'\n':
                     file.write(b'\n')  # separate a truncated record from the next one
-            file.write((json.dumps(record, ensure_ascii=False) + '\n').encode())
+            if record is not None:
+                file.write((json.dumps(record, ensure_ascii=False) + '\n').encode())
 
     def store(self, key, spans):
         with self.lock:
@@ -152,6 +163,22 @@ class TranslationClient:
         self.template = 'none'
         self.accepted_context = []
         self.progress = Progress()
+        self._active = 0
+        self.parallelism = self.workers
+        self._successes = 0
+        self.timeouts = 0
+
+    def _gateway_timeout(self):
+        # One wave of concurrent 504s counts as one congestion event.
+        with self._gate:
+            self._successes = 0
+            now = time.monotonic()
+            if now < self._paused_until:
+                return
+            self._paused_until = now + 1
+            self.parallelism = max(1, self.parallelism // 2)
+            limit = self.parallelism
+        self.on_log(f'   HTTP 504：暂停 1 秒，后续并发上限 {limit} 路')
 
     RECOVERY_WAITS = (30, 60, 120)  # seconds to wait for the API to come back before giving up
 
@@ -218,7 +245,7 @@ class TranslationClient:
                     middle = len(indices) // 2
                     attempt(indices[:middle])
                     attempt(indices[middle:])
-                elif retry:
+                elif retry and not isinstance(exc, GatewayFailure):
                     attempt(indices, retry=False)
                 else:
                     source = ''.join(groups[indices[0]])[:40]
@@ -252,15 +279,35 @@ class TranslationClient:
             with self._gate:
                 now = time.monotonic()
                 delay = max(self._next_start, self._paused_until) - now
+                if self._active >= self.parallelism and not probe:
+                    delay = max(delay, .1)
                 if delay <= 0 and (probe or self._open.is_set()):
                     if not probe and self.progress.failed:
                         raise RuntimeError("接口持续不可用，已停止请求")
                     self._next_start = now + self._spacing
+                    self._active += 1
                     self.calls += 1
                     return
             # No advance reservations: after a pause every worker rechecks the
             # actual last start instead of all using expired time slots at once.
             self.cancel_event.wait(min(.5, max(.001, delay)))
+
+    def _post(self, request, probe):
+        # Release before a recursive split or recovery probe takes another slot.
+        self._pace(probe)
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 504:
+                with self._gate:
+                    self.timeouts += 1
+                if not probe:
+                    self._gateway_timeout()
+            raise
+        finally:
+            with self._gate:
+                self._active -= 1
 
     def _hold(self, seconds):
         with self._gate:
@@ -366,12 +413,10 @@ class TranslationClient:
         }, ensure_ascii=False).encode("utf-8")
         for attempt in range(self.attempts):
             check_cancelled(self.cancel_event)
-            self._pace(probe)
             request = urllib.request.Request(self.endpoint + "/chat/completions", payload,
                                              {"Content-Type": "application/json", "User-Agent": UA})
             try:
-                with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                    body = json.load(response)
+                body = self._post(request, probe)
                 check_cancelled(self.cancel_event)
                 choice = body["choices"][0]
                 if not isinstance(choice, dict):
@@ -381,6 +426,11 @@ class TranslationClient:
                     self._alive_at = time.monotonic()
                     if self._alive_at >= self._paused_until:
                         self._spacing = max(self.interval, self._spacing * .95)
+                        if not probe and self.parallelism < self.workers:
+                            self._successes += 1
+                            if self._successes >= max(12, 3 * self.parallelism):
+                                self.parallelism += 1
+                                self._successes = 0
                 try:
                     if choice.get("finish_reason") == "length":
                         raise ValueError("接口译文被截断")
@@ -410,13 +460,16 @@ class TranslationClient:
                         raise BatchTimeout(f'HTTP {exc.code} 处理超时') from exc
                     self.on_log('   接口处理超时，自动缩小批次重试')
                     return self._split(groups, paragraph_context)
+                if exc.code == 504 and (attempt >= 1 or attempt + 1 == self.attempts):
+                    raise GatewayFailure('HTTP 504 处理超时') from exc
                 error = f"HTTP {exc.code}"
                 if exc.code in OVERLOADED:
                     self._hold(retry_delay(exc.headers, 2 ** attempt))
             except (ValueError, KeyError, IndexError, TypeError, OSError) as exc:
                 error = str(exc)
             if attempt + 1 < self.attempts:
-                self.on_log(f"   接口返回异常，正在重试 {attempt + 1}/{self.attempts - 1}：{error}")
+                retries = 1 if error == 'HTTP 504' else self.attempts - 1
+                self.on_log(f"   接口返回异常，正在重试 {attempt + 1}/{retries}：{error}")
                 if self.cancel_event.wait(2 ** attempt):
                     raise TranslationCancelled("翻译已停止")
         raise RuntimeError(f"接口多次重试仍失败：{error}")
@@ -465,7 +518,8 @@ def translate_all(client, batches, cancel_event=None, on_line=None, progress=Non
             report(index + 1)
         return results
     if on_line:
-        on_line(f'   并发 {workers} 路调用翻译接口')
+        parallel = min(workers, getattr(client, 'parallelism', workers))
+        on_line(f'   并发 {parallel} 路调用翻译接口')
     pool = ThreadPoolExecutor(workers, thread_name_prefix='translate')
     finished_all = False
     try:
@@ -473,7 +527,8 @@ def translate_all(client, batches, cancel_event=None, on_line=None, progress=Non
         submitted = done = 0
         while done < len(batches):
             check_cancelled(cancel_event)
-            while len(futures) < workers and submitted < len(batches):
+            limit = min(workers, getattr(client, 'parallelism', workers))
+            while len(futures) < limit and submitted < len(batches):
                 futures[pool.submit(client.translate, batches[submitted])] = submitted
                 submitted += 1
             finished, _ = wait(futures, timeout=.25, return_when=FIRST_COMPLETED)

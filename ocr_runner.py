@@ -4,7 +4,6 @@ ocr_layout.py translates and typesets the blocks; this file only reads the page.
 from bisect import bisect_left, bisect_right
 import json
 import re
-import sys
 
 import numpy as np
 import pymupdf as fitz
@@ -204,63 +203,59 @@ def native_text(spans):
     return ''.join(out)
 
 
-def native_pages(source, image_source=None):
-    """Paragraph blocks from the PDF's own text geometry (no OCR). image_source is the unprotected
-    original, so free space below a block never runs into restored code."""
+def native_page(index, page, picture):
+    """Use protected text geometry, but measure space on the original (including code)."""
     flags = fitz.TEXTFLAGS_RAWDICT & ~(fitz.TEXT_PRESERVE_LIGATURES | fitz.TEXT_PRESERVE_IMAGES)
-    result = []
-    with fitz.open(source) as doc, fitz.open(image_source or source) as pictures:
-        for index, page in enumerate(doc):
-            lines, styles = [], {}
-            for block in page.get_text('rawdict', flags=flags)['blocks']:
-                printed = []  # justified lines arrive as word fragments on one baseline: rejoin them
-                for line in block.get('lines', []):
-                    if tuple(line['dir']) != (1.0, 0.0):
-                        continue  # rotated labels keep the original
-                    spans = [s for s in line['spans'] if native_text([s])]
-                    if not spans:
-                        continue
-                    rect = fitz.Rect(spans[0]['bbox'])
-                    for span in spans[1:]:
-                        rect |= fitz.Rect(span['bbox'])
-                    if rect.is_empty:
-                        continue
-                    last = printed[-1] if printed else None
-                    if (last and -1 <= rect.x0 - last[0].x1 < min(rect.height, last[0].height) * .75
-                            and spans[0]['font'] == last[1][-1]['font']
-                            and abs(spans[0]['size'] - last[1][-1]['size']) < 0.1
-                            and min(rect.y1, last[0].y1) - max(rect.y0, last[0].y0)
-                            > 0.6 * min(rect.height, last[0].height)):
-                        last[0] |= rect
-                        last[1].extend(spans)
-                    else:
-                        printed.append([rect, spans])
-                for rect, spans in printed:
-                    text = native_text(spans)
-                    if is_formula(text):
-                        continue  # equations keep the original
-                    biggest = max(spans, key=lambda span: len(span['chars']))
-                    styles[tuple(rect)] = (biggest['size'], fitz.sRGB_to_pdf(biggest['color']),
-                                           {span['font'] for span in spans if span['chars']})
-                    lines.append((rect, text))
-            if not lines:
-                result.append({'index': index, 'native': True, 'blocks': []})
-                print(f'   第 {index + 1} 页无原生正文，跳过文字层处理', flush=True)
+    lines, styles = [], {}
+    for block in page.get_text('rawdict', flags=flags)['blocks']:
+        printed = []  # justified lines arrive as word fragments on one baseline: rejoin them
+        for line in block.get('lines', []):
+            if tuple(line['dir']) != (1.0, 0.0):
+                continue  # rotated labels keep the original
+            spans = [s for s in line['spans'] if native_text([s])]
+            if not spans:
                 continue
-            blocks = to_blocks(lines, styles)
-            pix = pictures[index].get_pixmap(dpi=DPI, colorspace=fitz.csRGB, alpha=False)
-            image = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, 3)
-            described = []
-            for block in blocks:
-                size = round(median(styles[tuple(r)][0] for r, _ in block) * 4) / 4
-                item = describe(block, size, image, 72 / DPI)
-                item['fonts'] = sorted({font for r, _ in block for font in styles[tuple(r)][2]})
-                item['color'] = list(styles[tuple(block[0][0])][1])
-                described.append(item)
-            result.append({'index': index, 'native': True, 'blocks': described})
-            print(f'@@PROGRESS {100 * (index + 1) / len(doc):.1f}', flush=True)
-            print(f'▶ 整理文字段落：第 {index + 1}/{len(doc)} 页，{len(blocks)} 段', flush=True)
-    return result
+            rect = fitz.Rect(spans[0]['bbox'])
+            for span in spans[1:]:
+                rect |= fitz.Rect(span['bbox'])
+            if rect.is_empty:
+                continue
+            last = printed[-1] if printed else None
+            if (last and -1 <= rect.x0 - last[0].x1 < min(rect.height, last[0].height) * .75
+                    and spans[0]['font'] == last[1][-1]['font']
+                    and abs(spans[0]['size'] - last[1][-1]['size']) < 0.1
+                    and min(rect.y1, last[0].y1) - max(rect.y0, last[0].y0)
+                    > 0.6 * min(rect.height, last[0].height)):
+                last[0] |= rect
+                last[1].extend(spans)
+            else:
+                printed.append([rect, spans])
+        for rect, spans in printed:
+            text = native_text(spans)
+            if is_formula(text):
+                continue  # equations keep the original
+            biggest = max(spans, key=lambda span: len(span['chars']))
+            styles[tuple(rect)] = (biggest['size'], fitz.sRGB_to_pdf(biggest['color']),
+                                   {span['font'] for span in spans if span['chars']})
+            lines.append((rect, text))
+    if not lines:
+        return {'index': index, 'native': True, 'blocks': []}
+    blocks = to_blocks(lines, styles)
+    pix = picture.get_pixmap(dpi=DPI, colorspace=fitz.csRGB, alpha=False)
+    image = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, 3)
+    described = []
+    for block in blocks:
+        size = round(median(styles[tuple(r)][0] for r, _ in block) * 4) / 4
+        item = describe(block, size, image, 72 / DPI)
+        item['fonts'] = sorted({font for r, _ in block for font in styles[tuple(r)][2]})
+        item['color'] = list(styles[tuple(block[0][0])][1])
+        described.append(item)
+    return {'index': index, 'native': True, 'blocks': described}
+
+
+def native_pages(source, image_source=None):
+    with fitz.open(source) as doc, fitz.open(image_source or source) as pictures:
+        return [native_page(i, page, pictures[i]) for i, page in enumerate(doc)]
 
 
 def refine_lines(page, ocr, found, scale, inverted=None):
@@ -402,41 +397,54 @@ def scan_page(page, ocr, found=None):
     return {'index': page.number, 'blocks': result}
 
 
-def main(source, destination, stream=False):
+def main(source, destination, stream=False, layout_source=None, ocr_enabled=True):
+    from contextlib import nullcontext
     cached = set()
     if stream:
         with open(destination, encoding='utf-8') as file:
             cached.update(json.load(file))
-    result = []
-    with fitz.open(source) as doc:
-        pages = [i for i, page in enumerate(doc) if len(page.get_text().strip()) < NATIVE_TEXT_CHARS]
-        if len(pages) < len(doc):
-            print(f'   {len(doc) - len(pages)} 页已有文字层，保留原文字', flush=True)
-        pending = [i for i in pages if i not in cached]
-        if pending:
-            print('▶ OCR 识别文字（RapidOCR · PP-OCRv6，首次使用会下载模型）', flush=True)
-            ocr = engine()
-            for number, index in enumerate(pending, 1):
-                record = scan_page(doc[index], ocr)
-                if stream:
-                    print('@@OCR_PAGE ' + json.dumps(record, ensure_ascii=False), flush=True)
-                else:
-                    result.append(record)
-                blocks = record['blocks']
-                count = sum(len(b['lines']) for b in blocks)
-                print(f'@@PROGRESS {100 * number / len(pending):.1f}', flush=True)
-                print(f'▶ OCR 识别：第 {number}/{len(pending)} 页（原第 {index + 1} 页），'
-                      f'{count} 行文字，{len(blocks)} 个段落块', flush=True)
-            print('✔ OCR 识别完成', flush=True)
+    result, ocr = [], None
+    with fitz.open(source) as doc, (fitz.open(layout_source) if layout_source else nullcontext()) as native:
+        for index, page in enumerate(doc):
+            if index in cached:
+                print(f'@@OCR_CACHED {index}', flush=True)
+                continue
+            if not ocr_enabled or len(page.get_text().strip()) >= NATIVE_TEXT_CHARS:
+                if native is None:
+                    continue
+                record = native_page(index, native[index], page)
+                stage = '整理文字段落'
+            else:
+                if ocr is None:
+                    print('▶ OCR 识别文字（RapidOCR · PP-OCRv6，首次使用会下载模型）', flush=True)
+                    ocr = engine()
+                record = scan_page(page, ocr)
+                stage = 'OCR 识别'
+            blocks = record['blocks']
+            count = sum(len(b['lines']) for b in blocks)
+            print(f'▶ {stage}：第 {index + 1}/{len(doc)} 页，{count} 行文字，{len(blocks)} 个段落块', flush=True)
+            if stream:
+                print('@@OCR_PAGE ' + json.dumps(record, ensure_ascii=False), flush=True)
+            else:
+                result.append(record)
+        if ocr is not None:
+            print('✔ OCR 识别完成（翻译进度单独统计）', flush=True)
     if not stream:
         with open(destination, 'w', encoding='utf-8') as file:
             json.dump({'pages': result}, file, ensure_ascii=False)
 
 
 if __name__ == '__main__':
-    if '--native' in sys.argv:
-        with open(sys.argv[2], 'w', encoding='utf-8') as file:
-            pages = native_pages(sys.argv[1], sys.argv[4] if len(sys.argv) > 4 else None)
-            json.dump({'pages': pages}, file, ensure_ascii=False)
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('source')
+    parser.add_argument('destination')
+    parser.add_argument('--stream', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--native', nargs='?', const='')
+    mode.add_argument('--layout')
+    args = parser.parse_args()
+    if args.native is not None:
+        main(args.native or args.source, args.destination, args.stream, args.source, ocr_enabled=False)
     else:
-        main(sys.argv[1], sys.argv[2], '--stream' in sys.argv[3:])
+        main(args.source, args.destination, args.stream, args.layout)

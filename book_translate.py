@@ -33,7 +33,7 @@ def main(argv=None):
                         help=f'AI 复核请求上限 1–{ai_review.MAX_LIMIT}，默认 {ai_review.DEFAULT_LIMIT}')
     parser.add_argument('--restart', action='store_true', help='丢弃上次未完成的翻译进度，从头翻译（默认自动续译）')
     parser.add_argument('--workers', type=int, default=engine.DEFAULT_WORKERS,
-                        help=f'同时调用翻译接口的并发路数，1-{engine.MAX_WORKERS}（默认 {engine.DEFAULT_WORKERS}）')
+                        help=f'翻译接口并发上限，1-{engine.MAX_WORKERS}（默认 {engine.DEFAULT_WORKERS}）')
     parser.add_argument("-m", "--model", default=engine.MODELS[-1][0])
     parser.add_argument("-r", "--requirement", default="", help="翻译要求")
     args = parser.parse_args(argv)

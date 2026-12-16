@@ -220,47 +220,60 @@ class Review:
         if not 1 <= limit <= MAX_LIMIT:
             raise ValueError(f'AI 复核次数须为 1–{MAX_LIMIT}')
         self.limit = limit
+        self.reset()
+
+    def reset(self):
         self.items = []
+        self.sent = self.errors = 0
+        self.stopped = ''
+        self.next_call = 0.
 
     def run(self, pages, plans, font, joined, log, cancel_event):
-        log('▶ AI 复核：正在本地检查译文和排版')
+        self.reset()
+        self.check_pages(pages, plans, font, joined, log, cancel_event)
+        self.summary(log)
+
+    def check_pages(self, pages, plans, font, joined, log, cancel_event):
+        """Called in page order by a single consumer. All pages share one budget."""
         tasks = list(candidates(pages, plans, font, joined, cancel_event))
         tasks.sort(key=lambda t: (-len(t[0]['flags']), '数字不符' in t[0]['flags'], t[0]['scale']))
-        self.items = [t[0] for t in tasks]
-        budget = min(self.limit, len(tasks))
-        log(f'▶ {len(tasks)} 段有疑点，最多提交 {budget} 段给 {self.model}')
-        next_call, errors, stopped = 0., 0, ''
-        for i, (item, boxes, translations) in enumerate(tasks):
+        self.items.extend(t[0] for t in tasks)
+        log(f"▶ AI 复核 · 第 {pages[0]['index'] + 1} 页：{len(tasks)} 段有疑点")
+        for item, boxes, translations in tasks:
             check_cancelled(cancel_event)
-            if i >= budget or stopped:
-                item['status'] = stopped or '超出本次上限'
+            if self.sent >= self.limit or self.stopped:
+                item['status'] = self.stopped or '超出本次上限'
                 continue
-            delay = max(0., next_call - time.monotonic())
+            delay = max(0., self.next_call - time.monotonic())
             (cancel_event.wait if cancel_event is not None else time.sleep)(delay)
             check_cancelled(cancel_event)
-            next_call = time.monotonic() + 3.1
+            self.next_call = time.monotonic() + 3.1
+            self.sent += 1
             try:
                 reply = request_review(self.key, item, self.model)
                 check_cancelled(cancel_event)
                 status = validate(item, reply, boxes, font)
                 if 'after' in item:
                     translations[item['paragraph'] - 1] = item['after']
-                errors = 0
+                self.errors = 0
             except TranslationCancelled:
                 raise
             except urllib.error.HTTPError as exc:
                 status = f'HTTP {exc.code}，保留原译'
                 if exc.code in (401, 402, 403, 429):
-                    stopped = '接口拒绝或限流，未提交'
-                errors += 1
+                    self.stopped = '接口拒绝或限流，未提交'
+                self.errors += 1
             except Exception:  # Never log provider payloads, document text or credentials.
                 status = '复核请求或响应异常，保留原译'
-                errors += 1
-            if errors >= 2:
-                stopped = '连续复核失败，未提交'
+                self.errors += 1
+            if self.errors >= 2:
+                self.stopped = '连续复核失败，未提交'
             item['status'] = status
-            log(f"   AI 复核 {i+1}/{budget} · 第 {item['page']} 页 · {status}")
-        log(f"▶ AI 复核结束：自动修正 {sum('after' in t for t in self.items)} 段")
+            log(f"   AI 复核 {self.sent}/{self.limit} · 第 {item['page']} 页 · {status}")
+
+    def summary(self, log):
+        fixed = sum('after' in item for item in self.items)
+        log(f'▶ AI 复核结束：全书提交 {self.sent}/{self.limit} 段，自动修正 {fixed} 段')
 
     def save(self, destination, selected, log):
         path = destination.with_suffix('.AI复核.json')

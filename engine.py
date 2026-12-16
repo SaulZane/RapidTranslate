@@ -1,5 +1,6 @@
 """Book translation dispatch: BabelDOC for PDF; original package editing otherwise."""
 import hashlib
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import http.server, json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 from pathlib import Path
@@ -175,31 +176,41 @@ def babeldoc_ready(on_line, holder=None, cancel_event=None):
     return py
 
 
-def ocr_pdf(pdf, destination, on_line, holder=None, cancel_event=None, cached=None, on_page=None):
+def ocr_pdf(pdf, destination, on_line, holder=None, cancel_event=None, cached=None, on_page=None,
+            layout_source=None, ocr_enabled=True):
     """OCR scanned pages into paragraph blocks; returns {'pages': [{'index', 'blocks'}]}."""
     py = babeldoc_ready(on_line, holder, cancel_event)
-    if subprocess.run([str(py), '-c', 'import rapidocr'], capture_output=True,
-                      creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).returncode:
+    if ocr_enabled and subprocess.run([str(py), '-c', 'import rapidocr'], capture_output=True,
+                                      creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).returncode:
         on_line('正在安装 OCR 组件 RapidOCR（首次需要几分钟）…')
         uv = shutil.which('uv')
         if not uv or stream([uv, 'pip', 'install', '--python', str(py), 'rapidocr==' + RAPIDOCR_VERSION],
                             on_line, holder=holder, cancel_event=cancel_event):
             raise RuntimeError('RapidOCR 安装失败，请检查网络或手工安装：uv pip install rapidocr')
     env = {**os.environ, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'}
-    pages = list((cached or {}).values())
+    pages = []
     Path(destination).write_text(json.dumps(list(cached or {})), encoding='utf-8')
 
     def receive(line):
-        if not line.startswith('@@OCR_PAGE '):
+        if line.startswith('@@OCR_CACHED '):
+            page = cached[int(line.split()[1])]
+        elif line.startswith('@@OCR_PAGE '):
+            page = json.loads(line.split(' ', 1)[1])
+        else:
             on_line(line)
             return
-        page = json.loads(line.split(' ', 1)[1])
         pages.append(page)
         if on_page:
             on_page(page)
 
-    if stream([str(py), str(OCR_RUNNER), str(pdf), str(destination), '--stream'], receive, env, holder, cancel_event):
-        raise RuntimeError('OCR 识别失败，详见上方日志')
+    cmd = [str(py), str(OCR_RUNNER), str(pdf), str(destination), '--stream']
+    if not ocr_enabled:
+        cmd[2] = str(layout_source)
+        cmd += ['--native', str(pdf)]
+    elif layout_source:
+        cmd += ['--layout', str(layout_source)]
+    if stream(cmd, receive, env, holder, cancel_event):
+        raise RuntimeError('PDF 文字提取失败，详见上方日志')
     return {'pages': pages}
 
 
@@ -248,55 +259,117 @@ def _translate_layout_pdf(source, original, model, requirement, template, work, 
     import pymupdf as fitz
     from font_preferences import pdf_font_path, windows_font
     from ocr_layout import translate_pages, typeset
-    pages, prepared = {}, {}
-    client = TranslationClient(model, requirement, on_line, cancel_event, workers=workers)
-    client.template, client.progress = template, progress
     with fitz.open(source) as doc:
         total = len(doc)
-    if ocr:
-        cached = progress.scans.get(scan_id, {})
-        if cached:
-            on_line(f'▶ 复用已识别的 {len(cached)} 页，不重复 OCR')
-        # The OCR subprocess can work on the next page while the API translates
-        # this one. Only the API worker touches client context, never PyMuPDF.
-        futures = {}
-        with ThreadPoolExecutor(1, thread_name_prefix='scan-pages') as pool:
-            def ready(page):
-                progress.store_scan(scan_id, page)
-                if total > 1 and template != 'fiction' and not progress.failed:
-                    futures[page['index']] = pool.submit(translate_pages, [page], client, on_line, cancel_event, None)
-
-            recognized = ocr_pdf(original, work / 'ocr.json', scaled_progress(on_line, 0, 10),
-                                 holder, cancel_event, cached, ready)
-            pages = {page['index']: page for page in recognized['pages']}
-            for index, future in futures.items():
-                prepared[index] = future.result()[0]
-    if layout and len(pages) < total:
-        py = babeldoc_ready(on_line, holder, cancel_event)
-        native = work / 'native.json'
-        env = {**os.environ, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'}
-        if stream([str(py), str(OCR_RUNNER), str(source), str(native), '--native', str(original)],
-                  scaled_progress(on_line, 10 if ocr else 0, 15), env, holder, cancel_event):
-            raise RuntimeError('PDF 段落整理失败')
-        for page in json.loads(native.read_text(encoding='utf-8'))['pages']:
-            pages.setdefault(page['index'], page)
-    babeldoc = len(pages) < total
+    client = TranslationClient(model, requirement, on_line, cancel_event, workers=workers)
+    client.template, client.progress = template, progress
+    client.parallelism = min(6, workers)
     font_path = pdf_font_path(body_font) if body_font is not None else windows_font('simsun.ttc')
-    start = 15 if layout else 10
-    end = 55 if babeldoc else 95
-    typeset_pdf = typeset(source, [pages[i] for i in sorted(pages)], client, font_path,
-                          work / 'paragraph_zh.pdf', scaled_progress(on_line, 0, 100), cancel_event,
-                          progress=(start, end), prepared=prepared, review=review)
-    if not babeldoc:
-        return typeset_pdf
-    on_line('▶ 其余页已有文字层，使用 BabelDOC 翻译')
-    result = _translate_pdf(source, model, requirement, work, None, scaled_progress(on_line, end, 95),
+    cached = progress.scans.get(scan_id, {}) if ocr else {}
+    if cached:
+        on_line(f'▶ 复用已识别的 {len(cached)} 页，不重复 OCR')
+    # Short native pages without OCR/review can share a single batch queue.
+    across_pages = not ocr and not review and template != 'fiction'
+    if across_pages:
+        on_line('▶ 整理文字段落后跨页并发翻译，最后按页序排版')
+    else:
+        on_line('▶ 逐页流水线：文字提取 → 翻译' + (' → AI 复核' if review else '') + '；最后按页序排版')
+    pages, prepared, deferred = {}, {}, set()
+    pending = deque()
+    # Only the review thread touches PyMuPDF until both queues have drained.
+    local = threading.local()
+    translate_end = 85 if layout else 75
+
+    def translate_page(page, position):
+        check_cancelled(client.cancel_event)
+        index = page['index']
+        calls = client.calls
+        on_line(f'▶ 翻译 · 第 {index + 1}/{total} 页')
+        held = set()
+        plan, = translate_pages([page], client, on_line, client.cancel_event,
+                                ((position - 1) * translate_end / total, position * translate_end / total),
+                                held if template == 'magazine' else None)
+        on_line(f'✔ 第 {index + 1}/{total} 页初译处理结束 · 本页接口请求 {client.calls - calls} 次')
+        return plan, held
+
+    def finish_page(page, translation):
+        plan, held = translation.result()
+        check_cancelled(client.cancel_event)
+        if review and not progress.failed:
+            if not hasattr(local, 'font'):
+                local.font = fitz.Font(fontfile=str(font_path)) if font_path else fitz.Font('china-s')
+            review.check_pages([page], [plan], local.font, held, on_line, client.cancel_event)
+        prepared[page['index']] = plan
+        deferred.update(held)
+
+    with ThreadPoolExecutor(1, thread_name_prefix='pdf-translate') as translator, \
+            ThreadPoolExecutor(1, thread_name_prefix='pdf-review') as reviewer:
+        def ready(page):
+            index = page['index']
+            if index in pages:
+                return
+            if not 0 <= index < total:
+                raise ValueError('提取的页码超出 PDF 范围')
+            if ocr and not page.get('native') and index not in cached:
+                progress.store_scan(scan_id, page)
+            # Bound unfinished pages; backpressure also pauses the OCR subprocess.
+            if len(pending) >= 4:
+                pending.popleft().result()
+            check_cancelled(client.cancel_event)
+            pages[index] = page
+            if across_pages:
+                return
+            job = translator.submit(translate_page, page, len(pages))
+            pending.append(reviewer.submit(finish_page, page, job))
+
+        try:
+            options = (source, ocr) if layout else ()
+            recognized = ocr_pdf(original, work / 'ocr.json', on_line, holder, client.cancel_event,
+                                 cached, ready, *options)
+            for page in recognized['pages']:
+                ready(page)  # accept non-streaming providers without double scheduling
+            for job in pending:
+                job.result()
+        except BaseException as exc:
+            client.cancel_event.set()
+            if isinstance(exc, TranslationCancelled):
+                # A failed batch also stops the OCR subprocess. Preserve its error.
+                for job in pending:
+                    error = job.exception()
+                    if error and not isinstance(error, TranslationCancelled):
+                        raise error
+            raise
+    if review:
+        review.summary(on_line)
+    remaining = [i for i in range(total) if i not in pages]
+    if layout and remaining:
+        raise RuntimeError('PDF 段落提取不完整，请检查日志')
+    end = 80 if remaining else 95
+    if pages:
+        typeset_pdf = typeset(source, [pages[i] for i in sorted(pages)], client, font_path,
+                              work / 'paragraph_zh.pdf', on_line, cancel_event,
+                              progress=(0 if across_pages else translate_end, end), prepared=prepared, deferred=deferred)
+        on_line(f'✔ 段落翻译：{len(pages)} 页，接口请求 {client.calls} 次（含探测与重试），'
+                f'HTTP 504 共 {client.timeouts} 次')
+        if not remaining or progress.failed:
+            return typeset_pdf
+
+    # OCR without layout: BabelDOC must never receive the already translated scans.
+    on_line(f'▶ 仅将其余 {len(remaining)} 个文字页交给 BabelDOC 翻译')
+    native = source
+    if pages:
+        native = work / 'text_pages.pdf'
+        with fitz.open(source) as doc:
+            doc.select(remaining)
+            doc.save(native, garbage=3, deflate=True)
+    result = _translate_pdf(native, model, requirement, work, None, scaled_progress(on_line, end if pages else 0, 95),
                             holder, primary_font, cancel_event, body_font, workers)
-    if result is None:
-        return None
+    if result is None or not pages:
+        return result
     with fitz.open(result) as merged, fitz.open(typeset_pdf) as typeset_doc:
+        if len(merged) != len(remaining):
+            raise RuntimeError('BabelDOC 输出页数与文字页数不符，已停止合并')
         for index in sorted(pages):
-            merged.delete_page(index)
             merged.insert_pdf(typeset_doc, from_page=index, to_page=index, start_at=index)
         merged.save(work / 'merged.pdf', garbage=3, deflate=True)
     return work / 'merged.pdf'
@@ -449,7 +522,7 @@ def translate(pdf, model, requirement, out_dir, pages=None, on_line=print, holde
     if (ocr or layout) and extension != '.pdf':
         raise ValueError('OCR 识别和段落优化仅适用于 PDF')
     if review is not None:
-        review.items = []
+        review.reset()
     if review is not None and not (ocr or layout):
         raise ValueError('AI 复核需要勾选 PDF 的「段落优化」或「OCR 识别文字」')
     meta = {'model': model, 'requirement': requirement, 'pages': pages, 'chapters': chapters, 'template': template,
@@ -462,7 +535,7 @@ def translate(pdf, model, requirement, out_dir, pages=None, on_line=print, holde
             pdf_font_path(body_font)  # Fail before API calls when a font is unavailable.
     check_cancelled(cancel_event)
     workers = worker_count(workers)
-    on_line(f'接口并发：{workers} 路')
+    on_line(f'接口并发上限：{workers} 路')
     out_dir = Path(out_dir).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     progress = Progress(progress_path(source, out_dir), meta)
@@ -528,11 +601,14 @@ def translate(pdf, model, requirement, out_dir, pages=None, on_line=print, holde
             partial.unlink(missing_ok=True)  # superseded by this run
         except OSError:
             pass  # still open in a viewer
-        destination = save_result(result, original_source, out_dir, cancel_event, '_未完成' if progress.failed else '')
+        incomplete = progress.failed or (layout and progress.skipped > 0)
+        destination = save_result(result, original_source, out_dir, cancel_event, '_未完成' if incomplete else '')
         if review is not None and (not progress.failed or review.items):
             review.save(destination, selected, on_line)
-        if progress.failed:
-            on_line(f'⚠ 接口中断，有 {progress.skipped} 段未翻译（保留原文），已输出部分译文。'
+        if incomplete:
+            progress.ensure_saved()
+            reason = '接口中断' if progress.failed else '部分请求失败'
+            on_line(f'⚠ {reason}，有 {progress.skipped} 段或片段未翻译（保留原文），已输出部分译文。'
                     '进度已保存，排除故障后可继续翻译，只会补译缺少的段落。')
         else:
             if progress.skipped:
