@@ -62,8 +62,8 @@ def test_48_page_pipeline_overlaps_review_and_translation_once(monkeypatch, tmp_
     review = ai_review.Review('fake', 'demo/translator:free', 1)
     result = engine.translate(path, 'model', '', tmp_path, ocr=True, layout=True, review=review,
                               workers=16, template='magazine', on_line=logs.append)
-    assert sent == sources and calls == sources[:1]
-    assert len(review.items) == 48 and '上限' in review.items[-1]['status']
+    assert sent == sources and calls == sources and review.sent == 48
+    assert len(review.items) == 48 and '数字' in review.items[-1]['status']
     with fitz.open(result) as doc:
         assert len(doc) == 48
         assert '24所' in doc[0].get_text().replace(' ', '')

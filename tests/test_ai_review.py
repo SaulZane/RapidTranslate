@@ -59,6 +59,25 @@ def test_never_replace_on_failure_or_unsafe_reply(monkeypatch, bad):
     assert values == [BEFORE] and 'after' not in items[0]
 
 
+def test_limit_is_per_page(monkeypatch):
+    calls = []
+    monkeypatch.setattr(ai, 'request_review', lambda key, item, model: calls.append(item['paragraph']) or dict(action='keep'))
+    review = ai.Review('fake-secret', MODEL, 2)
+    font = fitz.Font('china-s')
+    for page in range(3):
+        blocks = [box(y=20+30*i) for i in range(3)]
+        plans = [[[[i] for i in range(3)], [SOURCE]*3, [BEFORE]*3]]
+        review.check_pages([dict(index=page, blocks=blocks)], plans, font, set(), lambda _: None, None)
+    assert len(calls) == 6 and review.sent == 6
+    assert [i['status'] for i in review.items].count('超出本页上限') == 3
+
+
+def test_limit_range():
+    for bad in (0, 6):
+        with pytest.raises(ValueError):
+            ai.Review('fake-secret', MODEL, bad)
+
+
 def test_limit_stops_following_requests(monkeypatch):
     error = urllib.error.HTTPError(ai.ENDPOINT, 429, 'fake-secret', {}, io.BytesIO())
     items, calls, values = run(monkeypatch, error, 3, 3)

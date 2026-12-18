@@ -209,7 +209,7 @@ class ChapterDialog(tk.Toplevel):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("RapidTranslate v1.3.1 · 书籍翻译")
+        self.title("RapidTranslate v1.3.2 · 书籍翻译")
         self.geometry("960x880")
         self.minsize(860, 760)
         self.configure(bg=BG, padx=24, pady=18)
@@ -397,7 +397,7 @@ class App(tk.Tk):
         models.pack(fill='x')
         row = tk.Frame(dialog, bg=BG)
         row.pack(fill='x')
-        self._label(row, f'每次翻译最多复核段数（1–{ai_review.MAX_LIMIT}）', 10, FG).pack(side='left')
+        self._label(row, f'每页最多复核段数（1–{ai_review.MAX_LIMIT}）', 10, FG).pack(side='left')
         limit = ttk.Spinbox(row, from_=1, to=ai_review.MAX_LIMIT, width=5)
         limit.set(self.review.limit if self.review else ai_review.DEFAULT_LIMIT)
         limit.pack(side='left', padx=8)
@@ -411,7 +411,7 @@ class App(tk.Tk):
                 self.review = ai_review.Review(models.token, models.model, int(limit.get())) if enabled else None
             except ValueError:
                 return messagebox.showwarning('无法开启', '请检查复核模型和复核段数。', parent=dialog)
-            self.review_btn.config(text=f'AI 复核：开 · {self.review.limit} 段' if self.review else 'AI 复核：关')
+            self.review_btn.config(text=f'AI 复核：开 · 每页 {self.review.limit} 段' if self.review else 'AI 复核：关')
             dialog.destroy()
 
         actions.pack(fill='x', pady=(18, 0))
@@ -565,7 +565,7 @@ class App(tk.Tk):
         self.worker_count = engine.worker_count(self.workers.get())
         self.workers.set(str(self.worker_count))
         if self.review:
-            self.write(f'AI 复核：{self.review.model}，最多 {self.review.limit} 段')
+            self.write(f'AI 复核：{self.review.model}，每页最多 {self.review.limit} 段')
         if settings['layout']:
             self.write('段落优化：开启（按分栏和缩进重组段落后翻译）')
         if settings['ocr']:

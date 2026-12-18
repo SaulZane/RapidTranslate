@@ -118,7 +118,7 @@ def test_review_opt_in_resets_on_pick(app, monkeypatch, tmp_path):
     wait_for_models(app, panel)
     assert panel.picker.current() == 1
     panel.enable.invoke()
-    assert app.review.model == 'b/demo:free' and app.review.limit == 10
+    assert app.review.model == 'b/demo:free' and app.review.limit == 3
     app.pick()
     assert app.review is None
 

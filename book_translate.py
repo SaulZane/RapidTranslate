@@ -30,7 +30,7 @@ def main(argv=None):
     parser.add_argument('--list-review-models', action='store_true', help='查询账户可用的免费复核模型并退出')
     parser.add_argument('--review-model', help='固定复核模型 ID，配合 --ai-review 使用')
     parser.add_argument('--review-limit', type=int, default=ai_review.DEFAULT_LIMIT,
-                        help=f'AI 复核请求上限 1–{ai_review.MAX_LIMIT}，默认 {ai_review.DEFAULT_LIMIT}')
+                        help=f'AI 复核每页最多段数 1–{ai_review.MAX_LIMIT}，默认 {ai_review.DEFAULT_LIMIT}')
     parser.add_argument('--restart', action='store_true', help='丢弃上次未完成的翻译进度，从头翻译（默认自动续译）')
     parser.add_argument('--workers', type=int, default=engine.DEFAULT_WORKERS,
                         help=f'翻译接口并发上限，1-{engine.MAX_WORKERS}（默认 {engine.DEFAULT_WORKERS}）')

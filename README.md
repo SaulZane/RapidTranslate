@@ -2,11 +2,15 @@
 
 将英文报刊、书籍和文档翻译为简体中文，尽量保留原来的版面和文件格式。支持 **PDF、DOCX、EPUB、AZW3、MOBI**，提供 Windows 图形界面和 Python 命令行。
 
-**[下载 Windows x64 版 v1.3.1](https://github.com/SaulZane/RapidTranslate/releases/download/v1.3.1/RapidTranslate-v1.3.1-windows.exe)** · [版本说明](https://github.com/SaulZane/RapidTranslate/releases/tag/v1.3.1) · [SHA-256 校验文件](https://github.com/SaulZane/RapidTranslate/releases/download/v1.3.1/SHA256SUMS.txt)
+**[下载 Windows x64 版 v1.3.2](https://github.com/SaulZane/RapidTranslate/releases/download/v1.3.2/RapidTranslate-v1.3.2-windows.exe)** · [版本说明](https://github.com/SaulZane/RapidTranslate/releases/tag/v1.3.2) · [SHA-256 校验文件](https://github.com/SaulZane/RapidTranslate/releases/download/v1.3.2/SHA256SUMS.txt)
 
 [快速上手](#快速上手) · [报纸翻译](#报纸翻译) · [AI 复核](#ai-复核) · [断点续译](#异常处理与断点续译) · [从源码启动](#从源码启动) · [命令行](#命令行) · [测试与构建](#测试与构建)
 
 > **联网与隐私**：主翻译使用 Index-Translate 在线接口，无需填写密钥。AI 复核默认关闭，启用后会额外把疑点段落的原文、译文和疑点类型发送给 OpenRouter 及模型提供商。不要提交敏感或无权处理的材料。本项目不是接口提供方的官方客户端。
+
+## v1.3.2 修正
+
+- **AI 复核额度改为每页计算**：每页最多复核 1–5 段（默认 3），由用户选择。某页疑点超过额度时，先复核数字不符的段落，再按疑点数量和字号压缩程度排序，其余记录为「超出本页上限」。前几页不再占用后面页的额度。
 
 ## v1.3.1 修正
 
@@ -22,7 +26,7 @@
 
 ## 快速上手
 
-下载 `RapidTranslate-v1.3.1-windows.exe`，放在有写入权限的文件夹中。图形界面无需单独安装 Python。GitHub 的 **Source code** 是源码，不是可执行程序。窗口标题应显示 `RapidTranslate v1.3.1`。
+下载 `RapidTranslate-v1.3.2-windows.exe`，放在有写入权限的文件夹中。图形界面无需单独安装 Python。GitHub 的 **Source code** 是源码，不是可执行程序。窗口标题应显示 `RapidTranslate v1.3.2`。
 
 | 要翻译的文件 | 首次使用前准备 |
 | --- | --- |
@@ -35,7 +39,7 @@
 EXE 未签名。可在下载目录打开 PowerShell，运行下列命令，将结果与同一版本的 `SHA256SUMS.txt` 比对：
 
 ```powershell
-Get-FileHash .\RapidTranslate-v1.3.1-windows.exe -Algorithm SHA256
+Get-FileHash .\RapidTranslate-v1.3.2-windows.exe -Algorithm SHA256
 ```
 
 1. 打开文件，选择页码或章节。留空表示整本；第一次建议只试译 1–2 页。
@@ -66,18 +70,18 @@ Get-FileHash .\RapidTranslate-v1.3.1-windows.exe -Algorithm SHA256
 
 1. 在 [OpenRouter](https://openrouter.ai/settings/keys) 注册并创建 API Key。打开 PDF，勾选「段落优化」及需要的 OCR，点「AI 复核：关」。
 2. 输入密钥，或留空读取环境变量 `OPENROUTER_API_KEY`。程序自动通过 [OpenRouter 账户模型接口](https://openrouter.ai/docs/api/api-reference/models/list-models-filtered-by-user-provider-preferences-privacy-settings-and-guardrails) 获取模型，不提交文档。仅列出当前账号目录中标记 `:free`、输入输出及请求价格为零、支持文本输入输出的具体模型，排除随机路由及 `~` 动态别名。点击「刷新」可重新获取。401/403 请检查密钥状态和权限。
-3. 从下拉框手选复核模型，确认下方模型 ID，设置段数上限（默认 10，范围 1–20），点「同意并启用」。主翻译模型不变。复核只请求指定模型，失败保留原译，不换模型、不转付费。重新选文件后需重新启用；继续翻译沿用界面当前复核设置，重跑可能再次占用额度。
+3. 从下拉框手选复核模型，确认下方模型 ID，设置每页复核段数（默认 3，范围 1–5），点「同意并启用」。主翻译模型不变。复核只请求指定模型，失败保留原译，不换模型、不转付费。重新选文件后需重新启用；继续翻译沿用界面当前复核设置，重跑可能再次占用额度。
 
 **命令行**：先在本地配置 `OPENROUTER_API_KEY`，用第一条命令查可用模型，然后把第二条中的占位符换成第一列的完整 ID。`--ai-review` 必须配合 `--review-model` 使用。
 
 ```powershell
 python book_translate.py --list-review-models
-python book_translate.py paper.pdf --template magazine --layout --ocr --ai-review --review-model '模型完整ID' --review-limit 10
+python book_translate.py paper.pdf --template magazine --layout --ocr --ai-review --review-model '模型完整ID' --review-limit 3
 ```
 
 ### 哪些修改会被采纳？
 
-本地先筛选疑似漏译、否定遗漏、译文重复、长短异常、数字不符和需要大幅缩小字号的段落。跳过部分网址、照片标记、转版提示、待匹配的转版断词等。按页序处理，页内优先提交疑点多的段落，每段一次。**上限是本次任务全书合计，不是每页额度**；前几页可能用完额度，后续疑点仍记录到 JSON。只允许高置信的修正，且要通过数字、部分缩写标识、改动幅度、排版容纳度和疑点减少等检查。遇到超时、限流、回应无效或无法安全修改时保留原译。它不能核实报道事实，不能保证译名正确，也不会重排栏位或看原图辨认 OCR 错字。
+本地先筛选疑似漏译、否定遗漏、译文重复、长短异常、数字不符和需要大幅缩小字号的段落。跳过部分网址、照片标记、转版提示、待匹配的转版断词等。按页序处理，页内优先提交疑点多的段落，每段一次。**上限按页计算**，每页最多提交设定段数，超出的疑点仍记录到 JSON。只允许高置信的修正，且要通过数字、部分缩写标识、改动幅度、排版容纳度和疑点减少等检查。遇到超时、限流、回应无效或无法安全修改时保留原译。它不能核实报道事实，不能保证译名正确，也不会重排栏位或看原图辨认 OCR 错字。
 
 ### 如何查看修改？
 
@@ -231,9 +235,9 @@ python -m PyInstaller --noconfirm IndexTranslate-Books.spec
 ```
 
 `tests/` 使用模拟接口和合成文档，部分集成测试需要 Calibre / Word / BabelDOC / RapidOCR。
-`tests/test_pdf_pipeline.py` 覆盖 48 页并行流水线、全书复核额度、长段预拆、混合 PDF 分流、缓存续译和 504 降并发。
+`tests/test_pdf_pipeline.py` 覆盖 48 页并行流水线、每页复核额度、长段预拆、混合 PDF 分流、缓存续译和 504 降并发。
 `tests/test_newspaper.py` 和 `tests/test_times.py` 覆盖报刊断词、分栏、转版、局部复识、倒排答案、排版、OCR 续跑和并发回归。
 `scripts/create_samples.py` 生成自编样例；smoke 脚本的 `--live` 会调用真实接口。
 本地书籍、译文、样例与运行日志不随仓库公开。
 
-构建结果为 `dist\IndexTranslate-Books.exe`，发布时改名为 `RapidTranslate-v1.3.1-windows.exe`。外部工具、OCR 模型和 Windows 字体不随 EXE 分发。组件及许可说明见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+构建结果为 `dist\IndexTranslate-Books.exe`，发布时改名为 `RapidTranslate-v1.3.2-windows.exe`。外部工具、OCR 模型和 Windows 字体不随 EXE 分发。组件及许可说明见 [THIRD_PARTY.md](THIRD_PARTY.md)。
