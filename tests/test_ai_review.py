@@ -221,3 +221,13 @@ def test_model_auth_failure_no_secret_or_public_fallback(monkeypatch):
     with pytest.raises(ValueError, match='401') as exc:
         ai.list_models('secret')
     assert 'secret' not in str(exc.value)
+
+
+@pytest.mark.parametrize('source, text', [
+    ('Tesco holds 28 per cent and shares dipped 0.84 per cent to 540p.', '特易购占28%，股价下跌0.84%，报540便士。'),
+    ('Gunshots were heard at 5.25am on July 16.', '7月16日凌晨5点25分听到枪声。'),
+    ('Another 1 per cent of GDP and 5 per cent yields.', '另外1%的GDP，收益率5%。'),
+])
+def test_correct_translations_are_not_number_suspects(source, text):
+    assert not ai.suspect_numbers(source, text)
+    assert '数字不符' not in ai.issues(source, text, 1)

@@ -209,7 +209,7 @@ class ChapterDialog(tk.Toplevel):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("RapidTranslate v1.3.2 · 书籍翻译")
+        self.title("RapidTranslate v1.3.3 · 书籍翻译")
         self.geometry("960x880")
         self.minsize(860, 760)
         self.configure(bg=BG, padx=24, pady=18)

@@ -31,7 +31,9 @@ DUPLICATE = re.compile(r'([一-鿿]{5,})\1')
 
 def numbers(text):
     text = unicodedata.normalize('NFKC', text).replace('−', '-')
-    text = re.sub(r'\s+percent\b', '%', text, flags=re.I)
+    text = re.sub(r'\s*(?:per\s?cent|percent)\b', '%', text, flags=re.I)
+    text = re.sub(r'\b(\d{1,2})[.:](\d{2})\s*[ap]m\b', r'\1 \2', text, flags=re.I)  # 5.25am → 5点25分
+    text = re.sub(r'(\d{1,2})点(\d{1,2})分?', r'\1 \2', text)
     return Counter(n.replace(',', '') for n in NUMBER.findall(text))
 
 

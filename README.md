@@ -2,11 +2,15 @@
 
 将英文报刊、书籍和文档翻译为简体中文，尽量保留原来的版面和文件格式。支持 **PDF、DOCX、EPUB、AZW3、MOBI**，提供 Windows 图形界面和 Python 命令行。
 
-**[下载 Windows x64 版 v1.3.2](https://github.com/SaulZane/RapidTranslate/releases/download/v1.3.2/RapidTranslate-v1.3.2-windows.exe)** · [版本说明](https://github.com/SaulZane/RapidTranslate/releases/tag/v1.3.2) · [SHA-256 校验文件](https://github.com/SaulZane/RapidTranslate/releases/download/v1.3.2/SHA256SUMS.txt)
+**[下载 Windows x64 版 v1.3.3](https://github.com/SaulZane/RapidTranslate/releases/download/v1.3.3/RapidTranslate-v1.3.3-windows.exe)** · [版本说明](https://github.com/SaulZane/RapidTranslate/releases/tag/v1.3.3) · [SHA-256 校验文件](https://github.com/SaulZane/RapidTranslate/releases/download/v1.3.3/SHA256SUMS.txt)
 
 [快速上手](#快速上手) · [报纸翻译](#报纸翻译) · [AI 复核](#ai-复核) · [断点续译](#异常处理与断点续译) · [从源码启动](#从源码启动) · [命令行](#命令行) · [测试与构建](#测试与构建)
 
 > **联网与隐私**：主翻译使用 Index-Translate 在线接口，无需填写密钥。AI 复核默认关闭，启用后会额外把疑点段落的原文、译文和疑点类型发送给 OpenRouter 及模型提供商。不要提交敏感或无权处理的材料。本项目不是接口提供方的官方客户端。
+
+## v1.3.3 修正
+
+- **减少误报的复核疑点**：「数字不符」现在能识别 `per cent` ↔ `%`、`5.25am` ↔ `5点25分`，译文正确的百分比和时间不再占用复核额度。
 
 ## v1.3.2 修正
 
@@ -26,7 +30,7 @@
 
 ## 快速上手
 
-下载 `RapidTranslate-v1.3.2-windows.exe`，放在有写入权限的文件夹中。图形界面无需单独安装 Python。GitHub 的 **Source code** 是源码，不是可执行程序。窗口标题应显示 `RapidTranslate v1.3.2`。
+下载 `RapidTranslate-v1.3.3-windows.exe`，放在有写入权限的文件夹中。图形界面无需单独安装 Python。GitHub 的 **Source code** 是源码，不是可执行程序。窗口标题应显示 `RapidTranslate v1.3.3`。
 
 | 要翻译的文件 | 首次使用前准备 |
 | --- | --- |
@@ -39,7 +43,7 @@
 EXE 未签名。可在下载目录打开 PowerShell，运行下列命令，将结果与同一版本的 `SHA256SUMS.txt` 比对：
 
 ```powershell
-Get-FileHash .\RapidTranslate-v1.3.2-windows.exe -Algorithm SHA256
+Get-FileHash .\RapidTranslate-v1.3.3-windows.exe -Algorithm SHA256
 ```
 
 1. 打开文件，选择页码或章节。留空表示整本；第一次建议只试译 1–2 页。
@@ -240,4 +244,4 @@ python -m PyInstaller --noconfirm IndexTranslate-Books.spec
 `scripts/create_samples.py` 生成自编样例；smoke 脚本的 `--live` 会调用真实接口。
 本地书籍、译文、样例与运行日志不随仓库公开。
 
-构建结果为 `dist\IndexTranslate-Books.exe`，发布时改名为 `RapidTranslate-v1.3.2-windows.exe`。外部工具、OCR 模型和 Windows 字体不随 EXE 分发。组件及许可说明见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+构建结果为 `dist\IndexTranslate-Books.exe`，发布时改名为 `RapidTranslate-v1.3.3-windows.exe`。外部工具、OCR 模型和 Windows 字体不随 EXE 分发。组件及许可说明见 [THIRD_PARTY.md](THIRD_PARTY.md)。
